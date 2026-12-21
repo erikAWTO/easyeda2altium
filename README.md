@@ -16,12 +16,13 @@ venv\Scripts\python lcsc_server.py
 
 ## Use
 
-Open `altium/LcscImport.PrjScr`, then run one of:
+Open `altium/LcscImport.PrjScr` and run `ImportLcsc`. Enter the LCSC number
+and tick what to import:
 
-- `ImportLcscPart`: adds symbol, footprint and 3D model to the SchLib and PcbLib
-  of the focused project (e.g. a library package), linked to each other.
-- `ImportLcsc3DModel`: adds only the 3D model to the selected PcbLib footprint,
-  aligned to its pads.
+- Symbol and footprint go into the SchLib and PcbLib of the focused project
+  (e.g. a library package). The symbol is linked to the footprint by name.
+- The 3D model goes on the imported footprint. If only "3D model" is ticked,
+  it goes on the footprint selected in the PcbLib, aligned to its pads.
 
 STEP files are saved in `3D Models\` next to the PcbLib. Layer and colour
 settings are at the top of `LcscImport.pas`.

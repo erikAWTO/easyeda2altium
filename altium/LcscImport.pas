@@ -1,13 +1,12 @@
 { Import LCSC/JLCPCB parts into Altium. Needs lcsc_server.py running.
-
-  ImportLcscPart     symbol + footprint + 3D model into the SchLib and PcbLib
-                     of the focused project
-  ImportLcsc3DModel  3D model only, onto the current PcbLib footprint }
+  Run ImportLcsc and pick what to import. Symbol and footprint go into the
+  SchLib/PcbLib of the focused project; a 3D model alone goes onto the
+  selected PcbLib footprint. }
 
 const
   SERVER_URL     = 'http://127.0.0.1:5000';
   MODEL_SUBDIR   = '3D Models';   { next to the .PcbLib }
-  ALIGN_TO_PADS  = True;          { ImportLcsc3DModel: False aligns to the footprint origin }
+  ALIGN_TO_PADS  = True;          { 3D model alone: False aligns to the footprint origin }
   PAD_TOLERANCE  = 0.25;          { mm }
 
   MECH_3D        = eMechanical13;
@@ -341,7 +340,8 @@ end;
 
 
 { Returns the footprint name used, or '' if the import was cancelled. }
-function ImportFootprint(PcbLibPath, LcscId : String; Info, Recs : TStringList) : String;
+function ImportFootprint(PcbLibPath, LcscId : String; Info, Recs : TStringList;
+                         With3D : Boolean) : String;
 var
   Lib      : IPCB_Library;
   Board    : IPCB_Board;
@@ -375,7 +375,7 @@ begin
 
   StepPath := '';
   for I := 0 to Recs.Count - 1 do
-    if Pos('MODEL|', Recs[I]) = 1 then
+    if With3D and (Pos('MODEL|', Recs[I]) = 1) then
     begin
       StepPath := DownloadStep(LcscId, ExtractFilePath(Board.FileName) + MODEL_SUBDIR + '\',
                                LcscId + '_' + FpName + '.step');
@@ -643,23 +643,25 @@ end;
 
 { --- entry points --------------------------------------------------------- }
 
-procedure ImportLcscPart;
+procedure ImportPart(LcscId : String; DoSymbol, DoFootprint, Do3D : Boolean);
 var
-  SchLibPath, PcbLibPath, LcscId, FpName : String;
+  SchLibPath, PcbLibPath, FpName, Done : String;
   Http : Variant;
   Lines, Info, Recs, F : TStringList;
   I : Integer;
 begin
   SchLibPath := FindProjectDoc('SCHLIB');
   PcbLibPath := FindProjectDoc('PCBLIB');
-  if (SchLibPath = '') or (PcbLibPath = '') then
+  if DoSymbol and (SchLibPath = '') then
   begin
-    ShowMessage('The focused project needs a SchLib and a PcbLib (e.g. a library package).');
+    ShowMessage('The focused project has no SchLib.');
     Exit;
   end;
-
-  LcscId := NormalizeId(InputBox('Import LCSC part', 'LCSC part number:', ''));
-  if LcscId = '' then Exit;
+  if DoFootprint and (PcbLibPath = '') then
+  begin
+    ShowMessage('The focused project has no PcbLib.');
+    Exit;
+  end;
 
   Http := HttpGet(SERVER_URL + '/part/' + LcscId);
   if VarIsNull(Http) then
@@ -685,24 +687,32 @@ begin
   end;
   Lines.Free;
 
-  FpName := ImportFootprint(PcbLibPath, LcscId, Info, Recs);
-  if FpName = '' then
+  Done := '';
+  FpName := Info.Values['footprint'];
+  if DoFootprint then
   begin
-    Info.Free;
-    Recs.Free;
-    Exit;
+    FpName := ImportFootprint(PcbLibPath, LcscId, Info, Recs, Do3D);
+    if FpName = '' then
+    begin
+      Info.Free;
+      Recs.Free;
+      Exit;
+    end;
+    Done := 'Footprint: ' + FpName + #13#10;
   end;
 
-  if ImportSymbol(SchLibPath, FpName, Info, Recs) then
-    ShowMessage('Imported ' + Info.Values['name'] + ' (' + LcscId + ')' + #13#10 +
-                'Footprint: ' + FpName + #13#10 +
-                'Save the SchLib and PcbLib to keep it.');
+  if DoSymbol then
+    if ImportSymbol(SchLibPath, FpName, Info, Recs) then
+      Done := Done + 'Symbol: ' + Info.Values['name'] + #13#10;
+
+  if Done <> '' then
+    ShowMessage('Imported ' + LcscId + #13#10 + Done + 'Save the libraries to keep it.');
   Info.Free;
   Recs.Free;
 end;
 
 
-procedure ImportLcsc3DModel;
+procedure Import3DToFootprint(LcscId : String);
 var
   Lib       : IPCB_Library;
   Board     : IPCB_Board;
@@ -712,7 +722,7 @@ var
   OldBodies : TList;
   Http      : Variant;
   Info      : TStringList;
-  LcscId, FilePath, Msg, AlignText : String;
+  PcbLibPath, FilePath, Msg, AlignText : String;
   I, PadCount : Integer;
   PadMinX, PadMaxX, PadMinY, PadMaxY : Double;
   PadW, PadH, EePadW, EePadH : Double;
@@ -720,6 +730,15 @@ var
   UsePads : Boolean;
 begin
   Lib := PCBServer.GetCurrentPCBLibrary;
+  if Lib = nil then
+  begin
+    PcbLibPath := FindProjectDoc('PCBLIB');
+    if PcbLibPath <> '' then
+    begin
+      ShowDoc('PCBLIB', PcbLibPath);
+      Lib := PCBServer.GetCurrentPCBLibrary;
+    end;
+  end;
   if Lib = nil then
   begin
     ShowMessage('Open a PCB library (.PcbLib) and select a footprint first.');
@@ -737,10 +756,6 @@ begin
     ShowMessage('Save the library first (the STEP file is stored next to it).');
     Exit;
   end;
-
-  LcscId := NormalizeId(InputBox('Import LCSC 3D model',
-              'LCSC part number for footprint "' + Fp.Name + '":', ''));
-  if LcscId = '' then Exit;
 
   Http := HttpGet(SERVER_URL + '/info/' + LcscId);
   if VarIsNull(Http) then
@@ -848,4 +863,93 @@ begin
               'rotation Z: ' + FormatFloat('0', Um(Info, 'rot_z_mdeg')) + ' deg' + #13#10 +
               'Aligned to: ' + AlignText + Msg);
   Info.Free;
+end;
+
+
+{ --- dialog --------------------------------------------------------------- }
+
+function AddCheck(Form : TForm; Caption : String; Top : Integer) : TCheckBox;
+begin
+  Result := TCheckBox.Create(Form);
+  Result.Parent := Form;
+  Result.Left := 12;
+  Result.Top := Top;
+  Result.Width := 276;
+  Result.Caption := Caption;
+  Result.Checked := True;
+end;
+
+
+procedure ImportLcsc;
+var
+  Form   : TForm;
+  Lbl    : TLabel;
+  Edit   : TEdit;
+  CbSym, CbFp, Cb3D : TCheckBox;
+  Btn    : TButton;
+  LcscId : String;
+  DoSym, DoFp, Do3D, Ok : Boolean;
+begin
+  Form := TForm.Create(nil);
+  Form.Caption := 'Import LCSC part';
+  Form.BorderStyle := bsDialog;
+  Form.Position := poScreenCenter;
+  Form.ClientWidth := 300;
+  Form.ClientHeight := 196;
+
+  Lbl := TLabel.Create(Form);
+  Lbl.Parent := Form;
+  Lbl.Left := 12;
+  Lbl.Top := 12;
+  Lbl.Caption := 'LCSC part number';
+
+  Edit := TEdit.Create(Form);
+  Edit.Parent := Form;
+  Edit.Left := 12;
+  Edit.Top := 30;
+  Edit.Width := 276;
+
+  CbSym := AddCheck(Form, 'Symbol', 62);
+  CbFp  := AddCheck(Form, 'Footprint', 84);
+  Cb3D  := AddCheck(Form, '3D model', 106);
+
+  Lbl := TLabel.Create(Form);
+  Lbl.Parent := Form;
+  Lbl.Left := 12;
+  Lbl.Top := 132;
+  Lbl.Caption := '3D model alone goes on the selected PcbLib footprint.';
+
+  Btn := TButton.Create(Form);
+  Btn.Parent := Form;
+  Btn.Left := 132;
+  Btn.Top := 160;
+  Btn.Width := 75;
+  Btn.Caption := 'Import';
+  Btn.ModalResult := mrOk;
+  Btn.Default := True;
+
+  Btn := TButton.Create(Form);
+  Btn.Parent := Form;
+  Btn.Left := 213;
+  Btn.Top := 160;
+  Btn.Width := 75;
+  Btn.Caption := 'Cancel';
+  Btn.ModalResult := mrCancel;
+  Btn.Cancel := True;
+
+  Form.ActiveControl := Edit;
+  Ok := Form.ShowModal = mrOk;
+  LcscId := NormalizeId(Edit.Text);
+  DoSym := CbSym.Checked;
+  DoFp := CbFp.Checked;
+  Do3D := Cb3D.Checked;
+  Form.Free;
+
+  if not Ok or (LcscId = '') then Exit;
+  if DoSym or DoFp then
+    ImportPart(LcscId, DoSym, DoFp, Do3D)
+  else if Do3D then
+    Import3DToFootprint(LcscId)
+  else
+    ShowMessage('Nothing selected.');
 end;
