@@ -28,10 +28,3 @@ settings are at the top of `LcscImport.pas`.
 
 The Altium script has not been tested yet. Untested parts: multi-unit symbols
 (`PartCount`), slotted holes (`HoleWidth`), pin dot/clock symbols.
-
-## Licence of the part data
-
-EasyEDA marks its library data as copyright JLCEDA/EasyEDA, asks for the
-source "JLCEDA/EasyEDA Official Library" (https://lceda.cn/, https://easyeda.com)
-to be credited, and explicitly allows commercial use only inside JLCEDA/EasyEDA.
-Check that this fits how you use the imported parts.
