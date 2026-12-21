@@ -25,6 +25,8 @@ ImportLcsc**.
 
 ## Notes
 
+Chrome Web Store package, listing text and images: `store/` (see `store/LISTING.md`).
+
 Layer and colour settings are at the top of `altium/LcscImport.pas`.
 
 The Altium script has not been tested yet. Untested parts: multi-unit symbols

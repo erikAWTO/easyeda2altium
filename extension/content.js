@@ -68,7 +68,7 @@ function showCard(id) {
   root.innerHTML = `
     <style>${STYLE}</style>
     <div class="card">
-      <div class="top"><span class="brand">LCSC to Altium</span><button class="close" title="Hide">&times;</button></div>
+      <div class="top"><span class="brand">easyeda2altium</span><button class="close" title="Hide">&times;</button></div>
       <div class="id"></div>
       <div class="row">
         <button class="btn primary import">Import to Altium</button>
