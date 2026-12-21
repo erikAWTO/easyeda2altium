@@ -1,4 +1,5 @@
-"""Draw the extension icons: extension/icons/{16,32,48,128}.png
+"""Draw the extension icons (extension/icons/{16,32,48,128}.png) and the
+store listing icon (store/images/store-icon-128.png).
 
 Blue (EasyEDA side, a chip) to amber (Altium side, a footprint), white arrow between.
 Original artwork; no third-party logos.
@@ -68,6 +69,14 @@ def main():
         canvas.paste(img, (pad, pad), img)
         canvas.save(OUT / f"{size}.png")
         print(OUT / f"{size}.png")
+
+    # Store listing icon: 96 px artwork with 16 px transparent padding (Google's guideline)
+    store = Path(__file__).resolve().parent / "images" / "store-icon-128.png"
+    canvas = Image.new("RGBA", (128, 128), (0, 0, 0, 0))
+    art = full.resize((96, 96), Image.LANCZOS)
+    canvas.paste(art, (16, 16), art)
+    canvas.save(store)
+    print(store)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 # Chrome Web Store listing
 
-Build the zip with `python store/package.py` (writes `dist/easyeda2altium-<version>.zip`,
+Build with `python store/package.py`: writes `dist/easyeda2altium-<version>.zip` and an
+upload kit with everything below (see `UPLOAD.md` for the steps;
 bump `version` in `extension/manifest.json` for each upload). Copy the text below into
 the Developer Dashboard. Images are in `store/images/`.
 
@@ -43,6 +44,8 @@ easyeda2altium is an independent open source project and is not affiliated with 
 **Support URL:** https://github.com/erikAWTO/easyeda2altium/issues
 
 **Screenshots** (1280×800): `store/images/screenshot-1-card.png` … `screenshot-4-altium.png`, in that order.
+
+**Store icon** (128×128): `store/images/store-icon-128.png`
 
 **Small promo tile** (440×280): `store/images/promo-small.png`
 
