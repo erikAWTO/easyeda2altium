@@ -1,7 +1,8 @@
 { Import LCSC/JLCPCB parts into Altium. Needs lcsc_server.py running.
-  Run ImportLcsc and pick what to import. Symbol and footprint go into the
-  SchLib/PcbLib of the focused project; a 3D model alone goes onto the
-  selected PcbLib footprint. }
+  Run ImportLcsc (dialog in LcscImport.dfm) and pick what to import.
+  Symbol and footprint go into the SchLib/PcbLib of the focused project
+  (or the first open project that has one);
+  a 3D model alone goes onto the selected PcbLib footprint. }
 
 const
   SERVER_URL     = 'http://127.0.0.1:5000';
@@ -17,7 +18,14 @@ const
   SCH_FILL_COLOR = $B0FFFF;
 
 var
-  LastError : String;
+  LastError  : String;
+  PartInfo   : TStringList;   { dialog state }
+  PartRecs   : TStringList;
+  PartId     : String;
+  SchLibName : String;
+  PcbLibName : String;
+  Imported   : Boolean;       { current part done, next queued part may replace it }
+  Busy       : Boolean;
 
 
 { --- helpers ------------------------------------------------------------- }
@@ -150,14 +158,12 @@ begin
 end;
 
 
-function FindProjectDoc(Kind : String) : String;
+function FindDocIn(Project : IProject; Kind : String) : String;
 var
-  Project : IProject;
-  Doc     : IDocument;
-  I       : Integer;
+  Doc : IDocument;
+  I   : Integer;
 begin
   Result := '';
-  Project := GetWorkspace.DM_FocusedProject;
   if Project = nil then Exit;
   for I := 0 to Project.DM_LogicalDocumentCount - 1 do
   begin
@@ -167,6 +173,23 @@ begin
       Result := Doc.DM_FullPath;
       Exit;
     end;
+  end;
+end;
+
+
+{ The focused project's library, else the first open project that has one
+  (so it still works when the script project itself is focused). }
+function FindProjectDoc(Kind : String) : String;
+var
+  Workspace : IWorkspace;
+  I         : Integer;
+begin
+  Workspace := GetWorkspace;
+  Result := FindDocIn(Workspace.DM_FocusedProject, Kind);
+  for I := 0 to Workspace.DM_ProjectCount - 1 do
+  begin
+    if Result <> '' then Exit;
+    Result := FindDocIn(Workspace.DM_Projects(I), Kind);
   end;
 end;
 
@@ -643,37 +666,15 @@ end;
 
 { --- entry points --------------------------------------------------------- }
 
-procedure ImportPart(LcscId : String; DoSymbol, DoFootprint, Do3D : Boolean);
+procedure ParsePart(Text : String; Info, Recs : TStringList);
 var
-  SchLibPath, PcbLibPath, FpName, Done : String;
-  Http : Variant;
-  Lines, Info, Recs, F : TStringList;
+  Lines, F : TStringList;
   I : Integer;
 begin
-  SchLibPath := FindProjectDoc('SCHLIB');
-  PcbLibPath := FindProjectDoc('PCBLIB');
-  if DoSymbol and (SchLibPath = '') then
-  begin
-    ShowMessage('The focused project has no SchLib.');
-    Exit;
-  end;
-  if DoFootprint and (PcbLibPath = '') then
-  begin
-    ShowMessage('The focused project has no PcbLib.');
-    Exit;
-  end;
-
-  Http := HttpGet(SERVER_URL + '/part/' + LcscId);
-  if VarIsNull(Http) then
-  begin
-    ShowMessage(LastError);
-    Exit;
-  end;
-
+  Info.Clear;
+  Recs.Clear;
   Lines := TStringList.Create;
-  Lines.Text := Http.ResponseText;
-  Info := TStringList.Create;
-  Recs := TStringList.Create;
+  Lines.Text := Text;
   for I := 0 to Lines.Count - 1 do
   begin
     if Pos('INFO|', Lines[I]) = 1 then
@@ -686,33 +687,48 @@ begin
       Recs.Add(Lines[I]);
   end;
   Lines.Free;
+end;
 
-  Done := '';
+
+{ Returns a short summary, or '' if nothing was imported. }
+function ImportPart(LcscId : String; Info, Recs : TStringList;
+                    DoSymbol, DoFootprint, Do3D : Boolean) : String;
+var
+  SchLibPath, PcbLibPath, FpName : String;
+begin
+  Result := '';
+  SchLibPath := FindProjectDoc('SCHLIB');
+  PcbLibPath := FindProjectDoc('PCBLIB');
+  if DoSymbol and (SchLibPath = '') then
+  begin
+    ShowMessage('No open project has a SchLib.');
+    Exit;
+  end;
+  if DoFootprint and (PcbLibPath = '') then
+  begin
+    ShowMessage('No open project has a PcbLib.');
+    Exit;
+  end;
+
   FpName := Info.Values['footprint'];
   if DoFootprint then
   begin
     FpName := ImportFootprint(PcbLibPath, LcscId, Info, Recs, Do3D);
-    if FpName = '' then
-    begin
-      Info.Free;
-      Recs.Free;
-      Exit;
-    end;
-    Done := 'Footprint: ' + FpName + #13#10;
+    if FpName = '' then Exit;
+    Result := 'footprint';
   end;
 
   if DoSymbol then
     if ImportSymbol(SchLibPath, FpName, Info, Recs) then
-      Done := Done + 'Symbol: ' + Info.Values['name'] + #13#10;
-
-  if Done <> '' then
-    ShowMessage('Imported ' + LcscId + #13#10 + Done + 'Save the libraries to keep it.');
-  Info.Free;
-  Recs.Free;
+    begin
+      if Result <> '' then Result := Result + ' and ';
+      Result := Result + 'symbol';
+    end;
 end;
 
 
-procedure Import3DToFootprint(LcscId : String);
+{ Returns a short summary, or '' if nothing was imported. }
+function Import3DToFootprint(LcscId : String) : String;
 var
   Lib       : IPCB_Library;
   Board     : IPCB_Board;
@@ -722,13 +738,14 @@ var
   OldBodies : TList;
   Http      : Variant;
   Info      : TStringList;
-  PcbLibPath, FilePath, Msg, AlignText : String;
+  PcbLibPath, FilePath, Msg : String;
   I, PadCount : Integer;
   PadMinX, PadMaxX, PadMinY, PadMaxY : Double;
   PadW, PadH, EePadW, EePadH : Double;
   TargetX, TargetY : Double;
   UsePads : Boolean;
 begin
+  Result := '';
   Lib := PCBServer.GetCurrentPCBLibrary;
   if Lib = nil then
   begin
@@ -855,101 +872,293 @@ begin
   PCBServer.PostProcess;
   Board.ViewManager_FullUpdate;
 
-  if UsePads then AlignText := 'pads' else AlignText := 'footprint origin';
-  if Msg <> '' then Msg := #13#10#13#10 + Msg;
-  ShowMessage('Imported ' + Info.Values['name'] + ' (' + LcscId + ')' + #13#10 +
-              'Package: ' + Info.Values['package'] + #13#10 +
-              'Height: ' + FormatFloat('0.00', Um(Info, 'height_um')) + ' mm, ' +
-              'rotation Z: ' + FormatFloat('0', Um(Info, 'rot_z_mdeg')) + ' deg' + #13#10 +
-              'Aligned to: ' + AlignText + Msg);
+  if Msg <> '' then ShowMessage(Msg);
+  Result := '3D model on ' + Fp.Name;
   Info.Free;
 end;
 
 
-{ --- dialog --------------------------------------------------------------- }
+{ --- dialog (LcscImport.dfm) ------------------------------------------------ }
 
-function AddCheck(Form : TForm; Caption : String; Top : Integer) : TCheckBox;
+procedure SetStatus(Text : String; Color : TColor);
 begin
-  Result := TCheckBox.Create(Form);
-  Result.Parent := Form;
-  Result.Left := 12;
-  Result.Top := Top;
-  Result.Width := 276;
-  Result.Caption := Caption;
-  Result.Checked := True;
+  LcscForm.Status.Font.Color := Color;
+  LcscForm.Status.Caption := Text;
+  LcscForm.Status.Hint := Text;
+end;
+
+
+procedure SetValue(Lbl : TLabel; Text : String);
+begin
+  if Text = '' then Text := '-';
+  Lbl.Caption := Text;
+  Lbl.Hint := Text;
+end;
+
+
+procedure ClearPart;
+begin
+  PartId := '';
+  Imported := False;
+  SetValue(LcscForm.ValName, '');
+  SetValue(LcscForm.ValManufacturer, '');
+  SetValue(LcscForm.ValMpn, '');
+  SetValue(LcscForm.ValPackage, '');
+  SetValue(LcscForm.ValDescription, '');
+  SetValue(LcscForm.ValClass, '');
+  SetValue(LcscForm.ValContents, '');
+end;
+
+
+function HasModel : Boolean;
+var
+  I : Integer;
+begin
+  Result := False;
+  for I := 0 to PartRecs.Count - 1 do
+    if Pos('MODEL|', PartRecs[I]) = 1 then
+    begin
+      Result := True;
+      Exit;
+    end;
+end;
+
+
+procedure UpdateOptions;
+var
+  F : TLcscForm;
+  Looked : Boolean;
+begin
+  F := LcscForm;
+  Looked := PartId <> '';
+
+  F.CheckSymbol.Enabled := SchLibName <> '';
+  if SchLibName <> '' then F.HintSymbol.Caption := 'into ' + SchLibName
+  else F.HintSymbol.Caption := 'no SchLib in any open project';
+
+  F.CheckFootprint.Enabled := PcbLibName <> '';
+  if PcbLibName <> '' then F.HintFootprint.Caption := 'into ' + PcbLibName
+  else F.HintFootprint.Caption := 'no PcbLib in any open project';
+
+  F.Check3D.Enabled := not Looked or HasModel;
+  if Looked and not HasModel then
+    F.Hint3D.Caption := 'this part has no 3D model'
+  else if F.CheckFootprint.Checked and F.CheckFootprint.Enabled then
+    F.Hint3D.Caption := 'on the imported footprint'
+  else
+    F.Hint3D.Caption := 'on the footprint selected in the PcbLib';
+
+  F.ButtonImport.Enabled := Looked and (
+    (F.CheckSymbol.Checked and F.CheckSymbol.Enabled) or
+    (F.CheckFootprint.Checked and F.CheckFootprint.Enabled) or
+    (F.Check3D.Checked and F.Check3D.Enabled));
+  F.ButtonSaveStep.Enabled := Looked and HasModel;
+  F.ButtonImport.Default := Looked;
+  F.ButtonLookup.Default := not Looked;
+end;
+
+
+procedure TLcscForm.LcscFormShow(Sender : TObject);
+begin
+  if PartInfo = nil then PartInfo := TStringList.Create;
+  if PartRecs = nil then PartRecs := TStringList.Create;
+  SchLibName := ExtractFileName(FindProjectDoc('SCHLIB'));
+  PcbLibName := ExtractFileName(FindProjectDoc('PCBLIB'));
+  ClearPart;
+  Busy := False;
+  SetStatus('', clWindowText);
+  UpdateOptions;
+  EditId.SetFocus;
+  QueueTimer.Enabled := True;
+  QueueTimerTimer(nil);
+end;
+
+
+procedure TLcscForm.LcscFormClose(Sender : TObject; var Action : TCloseAction);
+begin
+  QueueTimer.Enabled := False;
+end;
+
+
+procedure TLcscForm.EditIdChange(Sender : TObject);
+begin
+  if PartId <> '' then
+  begin
+    ClearPart;
+    SetStatus('', clWindowText);
+    UpdateOptions;
+  end;
+end;
+
+
+procedure TLcscForm.CheckClick(Sender : TObject);
+begin
+  UpdateOptions;
+end;
+
+
+procedure DoLookup(Id : String);
+var
+  F : TLcscForm;
+  Contents : String;
+  Http : Variant;
+  I, Pins : Integer;
+begin
+  F := LcscForm;
+  if Id = '' then Exit;
+  ClearPart;
+  UpdateOptions;
+  SetStatus('Looking up ' + Id + '...', clGrayText);
+  Screen.Cursor := crHourGlass;
+  Application.ProcessMessages;
+  try
+    Http := HttpGet(SERVER_URL + '/part/' + Id);
+  finally
+    Screen.Cursor := crDefault;
+  end;
+  if VarIsNull(Http) then
+  begin
+    SetStatus(LastError, clRed);
+    Exit;
+  end;
+
+  ParsePart(Http.ResponseText, PartInfo, PartRecs);
+  PartId := Id;
+
+  Pins := 0;
+  for I := 0 to PartRecs.Count - 1 do
+    if Pos('PIN|', PartRecs[I]) = 1 then Inc(Pins);
+  Contents := IntToStr(Pins) + ' pins';
+  if InfoInt(PartInfo, 'units') > 1 then
+    Contents := Contents + ', ' + PartInfo.Values['units'] + ' units';
+  if HasModel then Contents := Contents + ', 3D model'
+  else Contents := Contents + ', no 3D model';
+
+  SetValue(F.ValName, PartInfo.Values['name']);
+  SetValue(F.ValManufacturer, PartInfo.Values['manufacturer']);
+  SetValue(F.ValMpn, PartInfo.Values['mpn']);
+  SetValue(F.ValPackage, PartInfo.Values['footprint']);
+  SetValue(F.ValDescription, PartInfo.Values['description']);
+  SetValue(F.ValClass, PartInfo.Values['jlc_class']);
+  SetValue(F.ValContents, Contents);
+  SetStatus('', clWindowText);
+  UpdateOptions;
+  if F.ButtonImport.Enabled then F.ButtonImport.SetFocus;
+end;
+
+
+procedure TLcscForm.ButtonLookupClick(Sender : TObject);
+begin
+  if Busy then Exit;
+  Busy := True;
+  try
+    DoLookup(NormalizeId(EditId.Text));
+  finally
+    Busy := False;
+  end;
+end;
+
+
+procedure TLcscForm.ButtonImportClick(Sender : TObject);
+var
+  DoSym, DoFp, Do3D : Boolean;
+  Done : String;
+begin
+  if (PartId = '') or Busy then Exit;
+  Busy := True;
+  DoSym := CheckSymbol.Checked and CheckSymbol.Enabled;
+  DoFp := CheckFootprint.Checked and CheckFootprint.Enabled;
+  Do3D := Check3D.Checked and Check3D.Enabled;
+
+  SetStatus('Importing ' + PartId + '...', clGrayText);
+  Screen.Cursor := crHourGlass;
+  Application.ProcessMessages;
+  try
+    if DoSym or DoFp then
+      Done := ImportPart(PartId, PartInfo, PartRecs, DoSym, DoFp, Do3D)
+    else
+      Done := Import3DToFootprint(PartId);
+  finally
+    Screen.Cursor := crDefault;
+    Busy := False;
+  end;
+
+  if Done = '' then
+    SetStatus('Nothing imported', clRed)
+  else
+  begin
+    SetStatus('Imported ' + Done, clGreen);
+    Imported := True;
+    EditId.SelectAll;
+    EditId.SetFocus;
+  end;
+end;
+
+
+procedure TLcscForm.ButtonSaveStepClick(Sender : TObject);
+var
+  Path : String;
+begin
+  if (PartId = '') or Busy then Exit;
+  SaveStep.FileName := PartId + '_' + PartInfo.Values['footprint'] + '.step';
+  if not SaveStep.Execute then Exit;
+  Busy := True;
+  Screen.Cursor := crHourGlass;
+  try
+    Path := DownloadStep(PartId, ExtractFilePath(SaveStep.FileName),
+                         ExtractFileName(SaveStep.FileName));
+  finally
+    Screen.Cursor := crDefault;
+    Busy := False;
+  end;
+  if Path = '' then
+    SetStatus(LastError, clRed)
+  else
+    SetStatus('Saved ' + ExtractFileName(Path), clGreen);
+end;
+
+
+{ Picks up parts queued from the browser extension. }
+procedure TLcscForm.QueueTimerTimer(Sender : TObject);
+var
+  Http : Variant;
+  Id, Err : String;
+  Waiting : Integer;
+begin
+  if Busy then Exit;
+  Busy := True;
+  Err := LastError;
+  try
+    if (PartId = '') or Imported then
+    begin
+      Http := HttpGet(SERVER_URL + '/queue/next');
+      if not VarIsNull(Http) then
+      begin
+        Id := Trim(Http.ResponseText);
+        if Id <> '' then
+        begin
+          EditId.Text := Id;
+          DoLookup(Id);
+        end;
+      end;
+    end;
+
+    Waiting := 0;
+    Http := HttpGet(SERVER_URL + '/queue/next?peek=1');
+    if not VarIsNull(Http) then
+      Waiting := StrToIntDef(Trim(Http.ResponseText), 0);
+    if Waiting > 0 then
+      QueueInfo.Caption := IntToStr(Waiting) + ' more from browser'
+    else
+      QueueInfo.Caption := '';
+  finally
+    LastError := Err;
+    Busy := False;
+  end;
 end;
 
 
 procedure ImportLcsc;
-var
-  Form   : TForm;
-  Lbl    : TLabel;
-  Edit   : TEdit;
-  CbSym, CbFp, Cb3D : TCheckBox;
-  Btn    : TButton;
-  LcscId : String;
-  DoSym, DoFp, Do3D, Ok : Boolean;
 begin
-  Form := TForm.Create(nil);
-  Form.Caption := 'Import LCSC part';
-  Form.BorderStyle := bsDialog;
-  Form.Position := poScreenCenter;
-  Form.ClientWidth := 300;
-  Form.ClientHeight := 196;
-
-  Lbl := TLabel.Create(Form);
-  Lbl.Parent := Form;
-  Lbl.Left := 12;
-  Lbl.Top := 12;
-  Lbl.Caption := 'LCSC part number';
-
-  Edit := TEdit.Create(Form);
-  Edit.Parent := Form;
-  Edit.Left := 12;
-  Edit.Top := 30;
-  Edit.Width := 276;
-
-  CbSym := AddCheck(Form, 'Symbol', 62);
-  CbFp  := AddCheck(Form, 'Footprint', 84);
-  Cb3D  := AddCheck(Form, '3D model', 106);
-
-  Lbl := TLabel.Create(Form);
-  Lbl.Parent := Form;
-  Lbl.Left := 12;
-  Lbl.Top := 132;
-  Lbl.Caption := '3D model alone goes on the selected PcbLib footprint.';
-
-  Btn := TButton.Create(Form);
-  Btn.Parent := Form;
-  Btn.Left := 132;
-  Btn.Top := 160;
-  Btn.Width := 75;
-  Btn.Caption := 'Import';
-  Btn.ModalResult := mrOk;
-  Btn.Default := True;
-
-  Btn := TButton.Create(Form);
-  Btn.Parent := Form;
-  Btn.Left := 213;
-  Btn.Top := 160;
-  Btn.Width := 75;
-  Btn.Caption := 'Cancel';
-  Btn.ModalResult := mrCancel;
-  Btn.Cancel := True;
-
-  Form.ActiveControl := Edit;
-  Ok := Form.ShowModal = mrOk;
-  LcscId := NormalizeId(Edit.Text);
-  DoSym := CbSym.Checked;
-  DoFp := CbFp.Checked;
-  Do3D := Cb3D.Checked;
-  Form.Free;
-
-  if not Ok or (LcscId = '') then Exit;
-  if DoSym or DoFp then
-    ImportPart(LcscId, DoSym, DoFp, Do3D)
-  else if Do3D then
-    Import3DToFootprint(LcscId)
-  else
-    ShowMessage('Nothing selected.');
+  LcscForm.ShowModal;
 end;

@@ -1,0 +1,33 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <span class="title">LCSC to Altium</span>
+    <span class="server"><span class="dot" id="dot"></span><span id="serverText">Checking...</span></span>
+  </header>
+
+  <form id="add">
+    <input id="id" placeholder="e.g. C2040" autocomplete="off" spellcheck="false">
+    <button type="submit" class="primary">Import</button>
+    <button type="button" id="step" class="secondary" title="Download the STEP model">STEP</button>
+  </form>
+  <div id="msg" class="msg"></div>
+
+  <section>
+    <div class="section-title">Waiting for Altium <span id="altium" class="badge"></span></div>
+    <ul id="queue"></ul>
+    <div id="empty" class="empty">Nothing queued. Use the Import button on a part page.</div>
+  </section>
+
+  <details>
+    <summary>Settings</summary>
+    <label>Server URL <input id="serverUrl" placeholder="http://127.0.0.1:5000" spellcheck="false"></label>
+  </details>
+
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,5 +1,8 @@
 """Serve LCSC parts (symbol, footprint, STEP model) for the Altium import scripts.
 
+The browser extension adds parts to a queue (POST /queue/<id>); the Altium
+dialog polls GET /queue/next while it is open.
+
 /info/<id> values are integers (um, millidegrees) so Altium doesn't have to
 parse locale-dependent decimals. Positions are relative to the EasyEDA
 footprint origin, Y up, rotation CCW.
@@ -9,7 +12,9 @@ import argparse
 import logging
 import math
 import re
+import subprocess
 import threading
+import time
 from collections import OrderedDict
 from io import BytesIO
 
@@ -25,6 +30,11 @@ CACHE_SIZE = 32
 
 _cache = OrderedDict()  # lcsc_id -> (cad, info, step)
 _cache_lock = threading.Lock()
+
+_queue = []             # LCSC ids clicked in the browser, oldest first
+_queue_lock = threading.Lock()
+_last_poll = 0.0        # last time the Altium dialog asked for the queue
+ALTIUM_CMD = None       # set by --altium/--script: starts the dialog when it isn't open
 
 
 def obj_vertices(raw_obj):
@@ -192,6 +202,86 @@ def step(lcsc_id=None):
                      download_name=info["filename"], mimetype="application/step")
 
 
+# --- browser queue ---------------------------------------------------------------
+
+def require_extension_header():
+    # Plain web pages can't send custom headers to us without a CORS preflight,
+    # which we never answer, so this keeps random sites from filling the queue.
+    if request.headers.get("X-Lcsc-Import") != "1":
+        error("missing X-Lcsc-Import header", 403)
+
+
+def prefetch(lcsc_id):
+    try:
+        fetch(lcsc_id)
+    except Exception as e:
+        log.warning("prefetch %s failed: %s", lcsc_id, e)
+
+
+def launch_altium():
+    if not ALTIUM_CMD or time.time() - _last_poll < 5:
+        return False  # not configured, or the dialog is already open and polling
+    log.info("starting Altium import dialog")
+    try:
+        subprocess.Popen(ALTIUM_CMD)
+        return True
+    except OSError as e:
+        log.warning("could not start Altium: %s", e)
+        return False
+
+
+def queue_text():
+    with _queue_lock:
+        return "".join(i + "\n" for i in _queue)
+
+
+@app.get("/health")
+def health():
+    return Response("ok\n", mimetype="text/plain")
+
+
+@app.post("/queue/<lcsc_id>")
+def queue_add(lcsc_id):
+    require_extension_header()
+    lcsc_id = normalize_id(lcsc_id)
+    with _queue_lock:
+        if lcsc_id not in _queue:
+            _queue.append(lcsc_id)
+    threading.Thread(target=prefetch, args=(lcsc_id,), daemon=True).start()
+    launched = launch_altium()
+    log.info("queued %s", lcsc_id)
+    return {"queued": list(_queue), "altium_open": time.time() - _last_poll < 5,
+            "launched": launched}
+
+
+@app.delete("/queue/<lcsc_id>")
+def queue_remove(lcsc_id):
+    require_extension_header()
+    lcsc_id = normalize_id(lcsc_id)
+    with _queue_lock:
+        if lcsc_id in _queue:
+            _queue.remove(lcsc_id)
+    return {"queued": list(_queue)}
+
+
+@app.get("/queue")
+def queue_list():
+    return {"queued": list(_queue), "altium_open": time.time() - _last_poll < 5}
+
+
+@app.get("/queue/next")
+def queue_next():
+    """For the Altium dialog: pops the oldest id. Empty body if the queue is empty.
+    With ?peek=1 it only returns how many are waiting."""
+    global _last_poll
+    _last_poll = time.time()
+    with _queue_lock:
+        if request.args.get("peek"):
+            return Response(f"{len(_queue)}\n", mimetype="text/plain")
+        lcsc_id = _queue.pop(0) if _queue else ""
+    return Response(lcsc_id + "\n" if lcsc_id else "", mimetype="text/plain")
+
+
 @app.get("/")
 def index():
     return ('<title>LCSC STEP downloader</title><h2>LCSC STEP downloader</h2>'
@@ -203,7 +293,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=5000)
+    ap.add_argument("--altium", help="path to X2.EXE; with --script, opens the import "
+                    "dialog when a part is queued and the dialog isn't open (experimental)")
+    ap.add_argument("--script", help="path to LcscImport.PrjScr")
     args = ap.parse_args()
+    global ALTIUM_CMD
+    if args.altium and args.script:
+        ALTIUM_CMD = [args.altium, "-RScriptingSystem:RunScript(ProjectName=" + args.script +
+                      "|ProcName=LcscImport.pas>ImportLcsc)"]
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("easyeda2kicad").setLevel(logging.ERROR)
     app.run(host=args.host, port=args.port, threaded=True)
