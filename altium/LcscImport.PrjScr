@@ -2,10 +2,10 @@
 Version=1.0
 HierarchyMode=0
 ChannelRoomNamingStyle=0
-OutputPath=Project Outputs for LcscImport3D
+OutputPath=Project Outputs for LcscImport
 
 [Document1]
-DocumentPath=LcscImport3D.pas
+DocumentPath=LcscImport.pas
 AnnotationEnabled=1
 AnnotateStartValue=1
 AnnotationIndexControlEnabled=0

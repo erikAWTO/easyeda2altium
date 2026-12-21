@@ -1,4 +1,4 @@
-"""Serve LCSC 3D models (STEP) and their placement for the Altium import script.
+"""Serve LCSC parts (symbol, footprint, STEP model) for the Altium import scripts.
 
 /info/<id> values are integers (um, millidegrees) so Altium doesn't have to
 parse locale-dependent decimals. Positions are relative to the EasyEDA
@@ -17,11 +17,13 @@ from flask import Flask, Response, abort, request, send_file
 from easyeda2kicad.easyeda.easyeda_api import EasyedaApi
 from easyeda2kicad.easyeda.easyeda_importer import EasyedaFootprintImporter
 
+from convert import part_records
+
 log = logging.getLogger("lcsc3d")
 LCSC_RE = re.compile(r"^C\d{1,10}$")
 CACHE_SIZE = 32
 
-_cache = OrderedDict()  # lcsc_id -> (info, step)
+_cache = OrderedDict()  # lcsc_id -> (cad, info, step)
 _cache_lock = threading.Lock()
 
 
@@ -89,6 +91,7 @@ def safe_filename(name):
 
 
 def fetch(lcsc_id):
+    """Returns (cad, info, step). info/step are None if the part has no 3D model."""
     with _cache_lock:
         if lcsc_id in _cache:
             _cache.move_to_end(lcsc_id)
@@ -100,36 +103,36 @@ def fetch(lcsc_id):
     if not cad or "packageDetail" not in cad:
         raise LookupError(f"{lcsc_id}: not found on EasyEDA, or EasyEDA refused the request")
 
+    info = step = None
     fp = EasyedaFootprintImporter(cad).get_footprint()
     m = fp.model_3d
-    if m is None:
-        raise LookupError(f"{lcsc_id}: no 3D model")
+    if m is not None:
+        canvas = cad["packageDetail"]["dataStr"].get("canvas", "").split("~")
+        if len(canvas) > 17:
+            origin = (float(canvas[16]) * 0.254, float(canvas[17]) * 0.254)
+        else:
+            origin = (fp.bbox.x, fp.bbox.y)
+        raw_obj = api.get_raw_3d_model_obj(uuid=m.uuid)
+        step = api.get_step_3d_model(uuid=m.uuid)
+        if raw_obj and step:
+            info = {
+                "lcsc": lcsc_id,
+                "name": m.name,
+                "package": fp.info.name,
+                "type": fp.info.fp_type,
+                "filename": safe_filename(m.name) + ".step",
+                **placement(fp, raw_obj, origin),
+            }
+        else:
+            log.warning("%s: 3D model download failed", lcsc_id)
+            step = None
 
-    canvas = cad["packageDetail"]["dataStr"].get("canvas", "").split("~")
-    if len(canvas) > 17:
-        origin = (float(canvas[16]) * 0.254, float(canvas[17]) * 0.254)
-    else:
-        origin = (fp.bbox.x, fp.bbox.y)
-
-    raw_obj = api.get_raw_3d_model_obj(uuid=m.uuid)
-    step = api.get_step_3d_model(uuid=m.uuid)
-    if not raw_obj or not step:
-        raise LookupError(f"{lcsc_id}: 3D model download failed")
-
-    info = {
-        "lcsc": lcsc_id,
-        "name": m.name,
-        "package": fp.info.name,
-        "type": fp.info.fp_type,
-        "filename": safe_filename(m.name) + ".step",
-        **placement(fp, raw_obj, origin),
-    }
-
+    result = (cad, info, step)
     with _cache_lock:
-        _cache[lcsc_id] = (info, step)
+        _cache[lcsc_id] = result
         while len(_cache) > CACHE_SIZE:
             _cache.popitem(last=False)
-    return info, step
+    return result
 
 
 def error(msg, code):
@@ -145,10 +148,13 @@ def normalize_id(raw):
     return lcsc_id
 
 
-def get(raw_id):
+def get(raw_id, need_model=True):
     lcsc_id = normalize_id(raw_id)
     try:
-        return fetch(lcsc_id)
+        cad, info, step = fetch(lcsc_id)
+        if need_model and info is None:
+            raise LookupError(f"{lcsc_id}: no 3D model")
+        return lcsc_id, cad, info, step
     except LookupError as e:
         log.warning("%s", e)
         error(e, 404)
@@ -162,15 +168,26 @@ app = Flask(__name__)
 
 @app.get("/info/<lcsc_id>")
 def info(lcsc_id):
-    info, _ = get(lcsc_id)
+    _, _, info, _ = get(lcsc_id)
     return Response("".join(f"{k}={v}\n" for k, v in info.items()), mimetype="text/plain")
+
+
+@app.get("/part/<lcsc_id>")
+def part(lcsc_id):
+    lcsc_id, cad, info, _ = get(lcsc_id, need_model=False)
+    try:
+        body = part_records(cad, lcsc_id, info)
+    except Exception as e:
+        log.exception("converting %s failed", lcsc_id)
+        error(f"{lcsc_id}: conversion failed: {type(e).__name__}: {e}", 502)
+    return Response(body, mimetype="text/plain; charset=utf-8")
 
 
 @app.get("/step/<lcsc_id>")
 @app.get("/get_model/<lcsc_id>")
 @app.get("/get_model")
 def step(lcsc_id=None):
-    info, step = get(lcsc_id or request.args.get("lcsc_id"))
+    _, _, info, step = get(lcsc_id or request.args.get("lcsc_id"))
     return send_file(BytesIO(step), as_attachment=True,
                      download_name=info["filename"], mimetype="application/step")
 
