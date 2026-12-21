@@ -46,6 +46,9 @@ easyeda2altium is an independent open source project and is not affiliated with 
 
 **Small promo tile** (440×280): `store/images/promo-small.png`
 
+`store/images/icon-preview.png` is only for checking the icon; don't upload it.
+The icons are drawn by `store/make_icons.py`.
+
 ## Privacy practices tab
 
 **Single purpose:**
